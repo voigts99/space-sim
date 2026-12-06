@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Space Sim – Launch</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif}
+  #msg{position:fixed;left:0;right:0;top:16%;text-align:center;color:#fff;font-size:22px;text-shadow:0 0 6px #000;pointer-events:none}
+  #go{position:fixed;left:50%;bottom:120px;transform:translateX(-50%);padding:12px 28px;font-size:18px;border:0;border-radius:8px;background:#e8532b;color:#fff;cursor:pointer;z-index:5}
+  /* ---- broadcast overlay ---- */
+  .ov{position:fixed;color:#fff;pointer-events:none;z-index:4;text-shadow:0 1px 3px #0008}
+  #live{left:16px;top:14px;display:flex;gap:8px;align-items:center;font-weight:700;letter-spacing:1px}
+  #live b{background:#d2141c;padding:3px 9px;border-radius:3px;font-size:14px;display:flex;align-items:center;gap:6px}
+  #live b i{width:8px;height:8px;border-radius:50%;background:#fff;animation:blink 1.2s infinite}
+  #live span{font-size:13px;opacity:.85;background:#0007;padding:3px 8px;border-radius:3px}
+  @keyframes blink{50%{opacity:.2}}
+  #clock{right:16px;top:12px;background:#000a;border:1px solid #fff3;border-radius:4px;padding:6px 12px;text-align:right}
+  #clock small{display:block;font-size:10px;letter-spacing:2px;opacity:.7}
+  #clock div{font:700 26px ui-monospace,Menlo,monospace}
+  #ticker{left:0;right:0;bottom:0;height:34px;display:flex;align-items:stretch;background:#0b1630e6;border-top:2px solid #e8532b;font:600 14px ui-monospace,Menlo,monospace}
+  #ticker .tk{padding:0 14px;display:flex;align-items:center;border-right:1px solid #fff2;white-space:nowrap}
+  #ticker .tk em{font-style:normal;opacity:.6;margin-right:6px;font-size:11px}
+  #crawl{flex:1;overflow:hidden;position:relative;font:500 13px system-ui,sans-serif;opacity:.85}
+  #crawl span{position:absolute;white-space:nowrap;top:9px;animation:crawl 38s linear infinite}
+  @keyframes crawl{from{transform:translateX(60vw)}to{transform:translateX(-100%)}}
+  #tag{left:24px;bottom:60px;transform:translateX(-120%);transition:transform .5s ease;display:flex}
+  #tag.on{transform:none}
+  #tag .bar{width:6px;background:#e8532b}
+  #tag .txt{background:#0b1630ee;padding:6px 14px}
+  #tag b{display:block;font-size:18px}
+  #tag small{font-size:12px;opacity:.75;letter-spacing:1px;text-transform:uppercase}
+  /* camera-feed look: scanlines + vignette */
+  #feed{inset:0;z-index:3;background:repeating-linear-gradient(0deg,#0000 0 2px,#0000000f 2px 3px),radial-gradient(ellipse at center,#0000 55%,#0008 100%)}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="feed" class="ov"></div>
+<div id="live" class="ov"><b><i></i>LIVE</b><span>LAUNCH DAY · ORBITAL TEST FLIGHT</span></div>
+<div id="clock" class="ov"><small id="clockLbl">COUNTDOWN · HOLD</small><div id="clockT">T-00:00:10</div></div>
+<div id="tag" class="ov"><div class="bar"></div><div class="txt"><b id="tagName"></b><small id="tagRole"></small></div></div>
+<div id="ticker" class="ov">
+  <div class="tk"><em>ALT</em><span id="tkAlt">0.0 km</span></div>
+  <div class="tk"><em>SPEED</em><span id="tkSpd">0 km/h</span></div>
+  <div class="tk"><em>PITCH</em><span id="tkPitch">90°</span></div>
+  <div id="crawl"><span>WEATHER: GO · RANGE: GO · VEHICLE: GO · Fly it yourself: use ← → (or A/D) after liftoff to steer · Goal: reach orbital speed before you fall back · Press R anytime to restart</span></div>
+</div>
+<div id="msg">Press SPACE (or the button) to start the countdown</div>
+<button id="go">LAUNCH</button>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Setup ----------
+const R = 20000;                         // planet radius (game units)
+const G0 = 9.8;                          // surface gravity
+const CENTER = new THREE.Vector3(0, -R, 0);
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 200000);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(-1, 0.8, 0.6).multiplyScalar(1000);
+scene.add(sun);
+const skyDay = new THREE.Color(0x7fb2e8), skyNight = new THREE.Color(0x000004);
+scene.background = skyDay.clone();
+
+// ---------- Earth ----------
+const earthMat = new THREE.MeshStandardMaterial({ color: 0x3a6ea5, roughness: 1 });
+new THREE.TextureLoader().load(
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_atmos_2048.jpg',
+  t => { t.colorSpace = THREE.SRGBColorSpace; earthMat.map = t; earthMat.color.set(0xffffff); earthMat.needsUpdate = true; },
+  undefined, () => {} // if it fails, keep plain blue
+);
+const earth = new THREE.Mesh(new THREE.SphereGeometry(R, 256, 128), earthMat);
+earth.position.copy(CENTER);
+earth.rotation.set(1.08, 0, 0.3);       // puts a land-ish spot under the pad
+scene.add(earth);
+
+// Stars (only visible once the sky goes dark)
+const starGeo = new THREE.BufferGeometry(), sp = [];
+for (let i = 0; i < 3000; i++) {
+  const v = new THREE.Vector3().randomDirection().multiplyScalar(150000); sp.push(v.x, v.y, v.z);
+}
+starGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.5, sizeAttenuation: false, transparent: true, opacity: 0 }));
+scene.add(stars);
+
+// ---------- Launch pad ----------
+const grey = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+const ground = new THREE.Mesh(new THREE.CircleGeometry(160, 48), grey(0x5d6b47));
+ground.rotation.x = -Math.PI / 2; ground.position.y = 0.05; scene.add(ground);
+const pad = new THREE.Mesh(new THREE.CylinderGeometry(18, 20, 2, 32), grey(0x9a9a96));
+pad.position.y = 1; scene.add(pad);
+const tower = new THREE.Mesh(new THREE.BoxGeometry(4, 42, 4), grey(0x8b2e22));
+tower.position.set(-9, 21, 0); scene.add(tower);
+const arm = new THREE.Mesh(new THREE.BoxGeometry(6, 1, 1.5), grey(0x8b2e22));
+arm.position.set(-5, 30, 0); scene.add(arm);
+
+// ---------- Rocket (origin at its base) ----------
+const rocket = new THREE.Group();
+const white = grey(0xf2f2f2), dark = grey(0x222222);
+const body = new THREE.Mesh(new THREE.CylinderGeometry(2, 2, 28, 24), white); body.position.y = 15; rocket.add(body);
+const band = new THREE.Mesh(new THREE.CylinderGeometry(2.02, 2.02, 1.2, 24), dark); band.position.y = 22; rocket.add(band);
+const nose = new THREE.Mesh(new THREE.ConeGeometry(2, 6, 24), white); nose.position.y = 32; rocket.add(nose);
+const nozzle = new THREE.Mesh(new THREE.ConeGeometry(1.4, 2, 16, 1, true), dark); nozzle.position.y = 0.6; rocket.add(nozzle);
+for (let i = 0; i < 4; i++) {
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.3, 5, 3), dark);
+  const a = i * Math.PI / 2; fin.position.set(Math.cos(a) * 2.6, 4, Math.sin(a) * 2.6);
+  fin.rotation.y = -a; rocket.add(fin);
+}
+rocket.position.y = 2; scene.add(rocket);
+
+// ---------- Exhaust particles ----------
+const N = 600, pPos = new Float32Array(N * 3), pVel = [], pLife = new Float32Array(N);
+for (let i = 0; i < N; i++) { pVel.push(new THREE.Vector3()); pPos[i * 3 + 1] = -1e6; }
+const pGeo = new THREE.BufferGeometry(); pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+const flame = new THREE.Points(pGeo, new THREE.PointsMaterial({ color: 0xffa040, size: 2.2, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
+flame.frustumCulled = false; scene.add(flame);
+let pNext = 0;
+function spawn(at, dir, rocketVel) {
+  const i = pNext; pNext = (pNext + 1) % N;
+  pPos[i * 3] = at.x; pPos[i * 3 + 1] = at.y; pPos[i * 3 + 2] = at.z;
+  pVel[i].copy(dir).multiplyScalar(-60 - Math.random() * 30).add(rocketVel)
+    .add(new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(14));
+  pLife[i] = 0.5 + Math.random() * 0.4;
+}
+
+// ---------- Flight state (2D in the x-y plane) ----------
+const S = { phase: 'pad', pos: new THREE.Vector3(0, 2, 0), vel: new THREE.Vector3(), trim: 0, t: 0 };
+const THRUST = 32;                        // engine acceleration
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') launch(); if (e.code === 'KeyR') location.reload(); });
+addEventListener('keyup', e => keys[e.code] = false);
+document.getElementById('go').onclick = launch;
+const $ = id => document.getElementById(id), msg = $('msg');
+// ---------- Broadcast: countdown, clock, name tags ----------
+const COUNT = 10;                         // seconds of countdown
+let tCount = null;                        // countdown seconds left (null = holding)
+const fmt = s => { s = Math.max(0, Math.floor(s)); return [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':'); };
+let tagTimer;
+function showTag(name, role, ms = 4500) {
+  $('tagName').textContent = name; $('tagRole').textContent = role; $('tag').classList.add('on');
+  clearTimeout(tagTimer); tagTimer = setTimeout(() => $('tag').classList.remove('on'), ms);
+}
+setTimeout(() => showTag('Maya Ortiz', 'Launch Commentator'), 800);
+function launch() {                       // starts the countdown
+  if (S.phase !== 'pad' || tCount !== null) return;
+  tCount = COUNT; $('go').style.display = 'none';
+  msg.textContent = 'Countdown resumed. Stand by…';
+  setTimeout(() => showTag('Sam Reyes', 'Flight Systems Analyst'), 1500);
+}
+function liftoff() {
+  S.phase = 'burn'; tCount = null;
+  msg.textContent = 'Liftoff! Use ← → (or A/D) to fine-tune your angle';
+  setTimeout(() => { if (S.phase === 'burn') msg.textContent = ''; }, 4000);
+}
+
+// Target pitch above the horizon: straight up, then gradually tip over
+function pitchProgram(h) {
+  if (h < 40) return 90;
+  return 90 * Math.pow(1 - Math.min(1, (h - 40) / 1400), 0.8);
+}
+
+const tmp = new THREE.Vector3(), up = new THREE.Vector3(), dir = new THREE.Vector3(), nozzleW = new THREE.Vector3();
+let pitch = 90, shake = 0;
+
+function step(dt) {
+  up.copy(S.pos).sub(CENTER); const r = up.length(); up.divideScalar(r);
+  const h = r - R;
+  if (S.phase === 'burn') {
+    if (keys.ArrowLeft || keys.KeyA) S.trim = Math.min(25, S.trim + 20 * dt);
+    if (keys.ArrowRight || keys.KeyD) S.trim = Math.max(-25, S.trim - 20 * dt);
+    pitch = THREE.MathUtils.clamp(pitchProgram(h) + S.trim, -10, 90);
+  }
+  // direction = local horizon tilted up by pitch
+  const upAng = Math.atan2(up.y, up.x);
+  const a = upAng - Math.PI / 2 + THREE.MathUtils.degToRad(pitch);
+  dir.set(Math.cos(a), Math.sin(a), 0);
+
+  const g = G0 * (R / r) ** 2;
+  const acc = tmp.copy(up).multiplyScalar(-g);
+  if (S.phase === 'burn') {
+    acc.addScaledVector(dir, THRUST);
+    const vOrbit = Math.sqrt(G0 * R * R / r);
+    const vHoriz = S.vel.dot(dir.clone().set(-up.y, up.x, 0).negate());  // speed along horizon (+x side)
+    if (h > 300 && Math.abs(vHoriz) >= vOrbit) {
+      S.phase = 'orbit'; msg.textContent = 'Engine cutoff. You made it to orbit! 🚀  (R to restart)';
+    }
+  }
+  S.vel.addScaledVector(acc, dt);
+  S.pos.addScaledVector(S.vel, dt);
+  if (S.phase === 'pad') S.vel.set(0, 0, 0), S.pos.set(0, 2, 0);
+  if (S.phase !== 'pad' && h < 0 && S.t > 2) { S.phase = 'crash'; S.vel.set(0, 0, 0); msg.textContent = 'Lost the rocket! Press R to try again'; }
+  if (S.phase !== 'pad') S.t += dt;
+  return { h, up };
+}
+
+// ---------- Main loop ----------
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  let info;
+  for (let i = 0; i < 4; i++) info = step(dt / 4);
+  const { h, up } = info;
+  if (tCount !== null) {
+    tCount -= dt;
+    if (tCount <= 3 && tCount > 0) msg.textContent = 'Ignition sequence start… ' + Math.ceil(tCount);
+    if (tCount <= 0) liftoff();
+  }
+
+  rocket.position.copy(S.pos);
+  rocket.rotation.z = Math.atan2(dir.y, dir.x) - Math.PI / 2;
+  rocket.visible = S.phase !== 'crash';
+
+  // exhaust
+  const burning = S.phase === 'burn' || (tCount !== null && tCount <= 3);
+  nozzleW.copy(S.pos).addScaledVector(dir, -0.5);
+  if (burning) for (let i = 0; i < 10; i++) spawn(nozzleW, dir, S.vel);
+  for (let i = 0; i < N; i++) {
+    if (pLife[i] <= 0) { pPos[i * 3 + 1] = -1e6; continue; }
+    pLife[i] -= dt;
+    pPos[i * 3] += pVel[i].x * dt; pPos[i * 3 + 1] += pVel[i].y * dt; pPos[i * 3 + 2] += pVel[i].z * dt;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  flame.material.size = 2.2 + Math.min(h, 2000) * 0.004;
+
+  // sky darkens with altitude
+  const k = THREE.MathUtils.clamp(h / 900, 0, 1);
+  scene.background.copy(skyDay).lerp(skyNight, k);
+  stars.material.opacity = k;
+
+  // chase camera with shake
+  const dist = Math.min(70 + h * 0.08, 450);
+  shake = burning ? Math.max(0, 1.2 - h / 1500) + 0.15 : 0;
+  camera.up.copy(up);
+  camera.position.copy(S.pos)
+    .addScaledVector(dir, -dist * 0.35).addScaledVector(up, dist * 0.15)
+    .add(tmp.set(0, 0, dist))
+    .add(tmp.set(Math.random() - .5, Math.random() - .5, 0).multiplyScalar(shake));
+  camera.lookAt(tmp.copy(S.pos).addScaledVector(dir, 16));
+
+  const spd = S.vel.length();
+  $('tkAlt').textContent = (Math.max(0, h - 2) * 0.1).toFixed(1) + ' km';
+  $('tkSpd').textContent = (spd * 18).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' km/h';
+  $('tkPitch').textContent = pitch.toFixed(0) + '°';
+  if (tCount !== null) { $('clockLbl').textContent = 'COUNTDOWN'; $('clockT').textContent = 'T-' + fmt(Math.ceil(tCount)); }
+  else if (S.phase !== 'pad') {
+    $('clockLbl').textContent = S.phase === 'orbit' ? 'IN ORBIT · MISSION ELAPSED' : S.phase === 'crash' ? 'SIGNAL LOST' : 'MISSION ELAPSED';
+    if (S.phase === 'burn') $('clockT').textContent = 'T+' + fmt(S.t);
+  }
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
